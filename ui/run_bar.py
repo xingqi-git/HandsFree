@@ -7,6 +7,7 @@ from PyQt5.QtGui import QFont, QIntValidator
 class RunBar(QWidget):
     start_run = pyqtSignal(int)
     stop_run = pyqtSignal()
+    debug_selected = pyqtSignal()
 
     def __init__(self):
         super().__init__()
@@ -28,6 +29,17 @@ class RunBar(QWidget):
             QPushButton:disabled {background: #808080;}
         """)
         layout.addWidget(self.start_btn)
+
+        # 调试选中按钮：仅执行编辑器中已选中的行，固定执行一遍
+        self.debug_btn = QPushButton("调试选中")
+        self.debug_btn.setFont(QFont("SimHei", 12))
+        self.debug_btn.setFixedSize(120, 40)
+        self.debug_btn.setStyleSheet("""
+            QPushButton {border: 1px solid #000; background: #f0ad4e; color: white;}
+            QPushButton:hover {background: #c8862f;}
+            QPushButton:disabled {background: #808080;}
+        """)
+        layout.addWidget(self.debug_btn)
 
         # 运行次数
         layout.addWidget(QLabel("运行次数", font=QFont("SimHei", 14)))
@@ -55,6 +67,7 @@ class RunBar(QWidget):
 
         # 信号连接
         self.start_btn.clicked.connect(self._on_start_click)
+        self.debug_btn.clicked.connect(self.debug_selected)
         self.stop_btn.clicked.connect(self.stop_run)
 
     def _on_start_click(self):
@@ -64,6 +77,7 @@ class RunBar(QWidget):
 
     def set_running_state(self, is_running):
         self.start_btn.setEnabled(not is_running)
+        self.debug_btn.setEnabled(not is_running)
         self.stop_btn.setEnabled(is_running)
         self.run_count_edit.setEnabled(not is_running)
 

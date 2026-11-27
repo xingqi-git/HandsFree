@@ -16,6 +16,8 @@ class ScriptEngine(QThread):
         self.script_content = ""
         self.run_count = 0
         self._stop_flag = False
+        # 全局每步等待时间（秒），每条动作指令执行前等待，默认 0
+        self.step_delay = 0.0
         # 存储每行的递增状态 {line_key: current_value}
         self._increment_states = {}
         # 指令正则匹配
@@ -64,6 +66,17 @@ class ScriptEngine(QThread):
 
     def set_run_count(self, count):
         self.run_count = count
+
+    def set_step_delay(self, seconds):
+        """设置全局每步等待时间（秒），每条动作指令执行前等待"""
+        try:
+            self.step_delay = max(0.0, float(seconds))
+        except (TypeError, ValueError):
+            self.step_delay = 0.0
+
+    def _is_structural_line(self, line):
+        """循环开始/结束标记本身不是动作，不插入每步等待"""
+        return bool(self.loop_start_re.match(line) or self.loop_end_re.match(line))
 
     def stop(self):
         self._stop_flag = True
@@ -155,6 +168,14 @@ class ScriptEngine(QThread):
 
         while idx < line_count and not self._stop_flag:
             line = lines[idx]
+
+            # 全局每步等待：动作指令执行前统一等待；
+            # 循环标记和显式"等待"指令不叠加额外等待
+            if (self.step_delay > 0 and not self._is_structural_line(line)
+                    and not self.wait_re.match(line)):
+                self._wait(self.step_delay)
+                if self._stop_flag:
+                    break
 
             # 鼠标移动
             move_match = self.move_re.match(line)

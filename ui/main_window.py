@@ -1,7 +1,8 @@
 from PyQt5.QtWidgets import (QMainWindow, QWidget, QVBoxLayout, QSplitter, 
                              QLabel, QMessageBox, QMenuBar, QDialog, 
                              QTextEdit, QPushButton, QVBoxLayout, QShortcut,
-                             QKeySequenceEdit, QFormLayout, QDialogButtonBox)
+                             QKeySequenceEdit, QFormLayout, QDialogButtonBox,
+                             QDoubleSpinBox)
 from PyQt5.QtCore import Qt, QThread, pyqtSignal, QTimer
 from PyQt5.QtGui import QKeySequence
 from .script_panel import ScriptPanel
@@ -112,26 +113,54 @@ def _xlib_keysym_mods(key_str):
     return keysym, base
 
 
-def _load_hotkey_config():
-    """从配置文件加载热键设置"""
+def _load_config():
+    """读取完整配置字典，文件缺失或损坏时返回空字典"""
     try:
         with open(CONFIG_FILE, "r", encoding="utf-8") as f:
             data = json.load(f)
-        start = str(data.get("start_hotkey", "F10"))
-        stop = str(data.get("stop_hotkey", "F9"))
-        return start, stop
+        return data if isinstance(data, dict) else {}
     except Exception:
-        return "F10", "F9"
+        return {}
+
+
+def _save_config(data):
+    """整体写入配置字典"""
+    try:
+        with open(CONFIG_FILE, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, indent=2)
+    except Exception as e:
+        print(f"保存配置失败: {e}")
+
+
+def _load_hotkey_config():
+    """从配置文件加载热键设置"""
+    data = _load_config()
+    start = str(data.get("start_hotkey", "F10"))
+    stop = str(data.get("stop_hotkey", "F9"))
+    return start, stop
 
 
 def _save_hotkey_config(start_key, stop_key):
-    """保存热键设置到配置文件"""
+    """保存热键设置到配置文件（保留其它配置项）"""
+    data = _load_config()
+    data["start_hotkey"] = start_key
+    data["stop_hotkey"] = stop_key
+    _save_config(data)
+
+
+def _load_step_delay():
+    """加载全局每步等待时间（秒），默认 0"""
     try:
-        with open(CONFIG_FILE, "w", encoding="utf-8") as f:
-            json.dump({"start_hotkey": start_key, "stop_hotkey": stop_key},
-                      f, ensure_ascii=False, indent=2)
-    except Exception as e:
-        print(f"保存配置失败: {e}")
+        return max(0.0, float(_load_config().get("step_delay", 0.0)))
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def _save_step_delay(seconds):
+    """保存全局每步等待时间（秒）"""
+    data = _load_config()
+    data["step_delay"] = round(float(seconds), 2)
+    _save_config(data)
 
 
 class HelpDialog(QDialog):
@@ -545,6 +574,43 @@ class HotkeySettingsDialog(QDialog):
         self.accept()
 
 
+class StepDelayDialog(QDialog):
+    """全局每步等待时间设置对话框"""
+    def __init__(self, current_delay, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("每步等待时间")
+        self.setFixedSize(340, 150)
+        self.delay = current_delay
+        self._init_ui()
+
+    def _init_ui(self):
+        layout = QVBoxLayout(self)
+
+        form = QFormLayout()
+        self.spin = QDoubleSpinBox()
+        self.spin.setRange(0.0, 60.0)
+        self.spin.setDecimals(1)
+        self.spin.setSingleStep(0.1)
+        self.spin.setSuffix(" 秒")
+        self.spin.setValue(float(self.delay))
+        form.addRow("每步等待:", self.spin)
+        layout.addLayout(form)
+
+        tip = QLabel("每条动作指令执行前统一等待该时长，默认 0 秒；\n"
+                     "脚本中显式的“等待”指令不额外叠加。")
+        tip.setStyleSheet("color: #888888; font-size: 12px;")
+        layout.addWidget(tip)
+
+        btn_box = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        btn_box.accepted.connect(self._on_accept)
+        btn_box.rejected.connect(self.reject)
+        layout.addWidget(btn_box)
+
+    def _on_accept(self):
+        self.delay = self.spin.value()
+        self.accept()
+
+
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
@@ -553,6 +619,9 @@ class MainWindow(QMainWindow):
 
         # 核心运行引擎
         self.script_engine = ScriptEngine()
+        # 加载全局每步等待设置并应用到引擎
+        self.step_delay = _load_step_delay()
+        self.script_engine.set_step_delay(self.step_delay)
 
         # 创建菜单栏
         self._create_menu_bar()
@@ -615,6 +684,8 @@ class MainWindow(QMainWindow):
         settings_menu = menu_bar.addMenu("设置(&S)")
         hotkey_action = settings_menu.addAction("快捷键设置(&K)...")
         hotkey_action.triggered.connect(self._on_hotkey_settings)
+        delay_action = settings_menu.addAction("每步等待时间(&D)...")
+        delay_action.triggered.connect(self._on_step_delay_settings)
 
         # 帮助菜单
         help_menu = menu_bar.addMenu("帮助(&H)")
@@ -656,6 +727,7 @@ class MainWindow(QMainWindow):
         # 运行控制信号
         self.run_bar.start_run.connect(self._start_script_run)
         self.run_bar.stop_run.connect(self._stop_script_run)
+        self.run_bar.debug_selected.connect(self._debug_selected_run)
         # 引擎运行反馈
         self.script_engine.run_finished.connect(self._on_run_finished)
         self.script_engine.run_error.connect(self._on_run_error)
@@ -695,6 +767,15 @@ class MainWindow(QMainWindow):
         self.hotkey_stop = dialog.stop_key
         _save_hotkey_config(self.hotkey_start, self.hotkey_stop)
         self._apply_hotkeys()
+
+    def _on_step_delay_settings(self):
+        """打开每步等待时间设置对话框"""
+        dialog = StepDelayDialog(self.step_delay, self)
+        if dialog.exec_() != QDialog.Accepted:
+            return
+        self.step_delay = round(float(dialog.delay), 2)
+        _save_step_delay(self.step_delay)
+        self.script_engine.set_step_delay(self.step_delay)
 
     def _apply_hotkeys(self):
         """应用新的快捷键设置：更新窗口级快捷键并重启全局热键线程"""
@@ -773,6 +854,45 @@ class MainWindow(QMainWindow):
         self.showMinimized()  # 运行开始时最小化窗口
         self.script_engine.set_script(script_content)
         self.script_engine.set_run_count(run_count)
+        self.script_engine.start()
+
+    def _debug_selected_run(self):
+        """调试模式：仅执行编辑器中选中的行，固定执行一遍"""
+        if self.script_engine.isRunning():
+            return
+        # 取编辑器中用户选中的文本
+        selected = self.edit_area.textCursor().selectedText()
+        # QTextCursor 选中文本里段落分隔符是 U+2029，统一换成换行
+        selected = selected.replace('\u2029', '\n').strip()
+        if not selected:
+            msg = QMessageBox(QMessageBox.Warning, "警告",
+                              "请先在脚本编辑区选中要调试的行！", QMessageBox.Ok, self)
+            msg.setWindowFlags(msg.windowFlags() | Qt.WindowStaysOnTopHint)
+            msg.exec_()
+            return
+        # 运行前静态检查（行号基于选中文本，便于定位选中片段内的错误）
+        errors = self.script_engine.validate_script(selected)
+        if errors:
+            detail = '\n'.join(errors[:8])
+            if len(errors) > 8:
+                detail += f"\n... 共 {len(errors)} 处问题"
+            msg = QMessageBox(QMessageBox.Critical, "选中内容检查未通过",
+                              f"发现 {len(errors)} 处问题，请修正后再调试：\n\n{detail}",
+                              QMessageBox.Ok, self)
+            msg.setWindowFlags(msg.windowFlags() | Qt.WindowStaysOnTopHint)
+            msg.exec_()
+            return
+        # 确认后执行，固定一遍，不最小化窗口（调试需可见）
+        msg_box = QMessageBox(QMessageBox.Question, "调试确认",
+                              "将仅执行选中的行（一遍），确认执行？",
+                              QMessageBox.Yes | QMessageBox.No, self)
+        msg_box.setDefaultButton(QMessageBox.No)
+        msg_box.setWindowFlags(msg_box.windowFlags() | Qt.WindowStaysOnTopHint)
+        if msg_box.exec_() != QMessageBox.Yes:
+            return
+        self.run_bar.set_running_state(True)
+        self.script_engine.set_script(selected)
+        self.script_engine.set_run_count(1)
         self.script_engine.start()
 
     def _stop_script_run(self):
