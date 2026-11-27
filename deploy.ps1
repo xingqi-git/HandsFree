@@ -64,7 +64,7 @@ if ($LASTEXITCODE -ne 0) { throw "远程打包失败" }
 if (-not $SkipFetch) {
     $OutDir = Join-Path $PSScriptRoot "dist-linux"
     if (-not (Test-Path $OutDir)) { New-Item -ItemType Directory -Path $OutDir | Out-Null }
-    Write-Host "==> 下载产物到 $OutDir ..." -ForegroundColor Cyan
+    Write-Host "==> 准备下载产物到 $OutDir ..." -ForegroundColor Cyan
     scp "${Server}:${BuildDir}/dist/HandsFree" $OutDir
     if ($LASTEXITCODE -ne 0) { throw "产物下载失败" }
     Remove-Item $Tar -ErrorAction SilentlyContinue
